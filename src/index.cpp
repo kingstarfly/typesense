@@ -9053,8 +9053,13 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
     // Diversify the response.
     const auto diversity_limit = std::min<size_t>(topster->size, diversity.limit);
     auto max_similarities = std::vector<double>(diversity_limit, std::numeric_limits<double>::lowest());
+
+    // Cache for similarity calculations to avoid redundant computations
+    std::unordered_map<std::pair<uint32_t, uint32_t>, double, pair_hash> similarity_cache;
+
     result_kvs.push_back({topster->getKV(0)});
     std::set<uint32_t> processed_seq_ids{(uint32_t) topster->getKeyAt(0)};
+
     while (result_kvs.size() < diversity_limit) {
         auto mmr = std::numeric_limits<double>::lowest();
         KV* max_kv = nullptr;
@@ -9066,22 +9071,67 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
                 continue;
             }
 
-            auto left = diversity.lambda * kv_i->vector_distance;
-            auto& max_similarity = max_similarities[i];
-            const auto& kv_j = result_kvs.back();
-            const auto& seq_id_j = (uint32_t) kv_j[0]->key;
-            auto sim_op = similarity_t::calculate(seq_id_i, seq_id_j, diversity, sort_index, facet_index_v4);
-            if (!sim_op.ok()) {
-                return Option<bool>(sim_op.code(), sim_op.error());
-            }
-            max_similarity = std::max(max_similarity, sim_op.get());
+            // Get the actual relevance score (higher is better)
+            // Use the match score that the topster was sorted by
+            float relevance_score = int64_t_to_float(kv_i->scores[kv_i->match_score_index]);
 
+            // For hybrid search with vector distance, we can optionally use it
+            // But we need to ensure it's properly normalized and directionally correct
+            if (kv_i->vector_distance > 0) {
+                // If vector_distance is available and valid, incorporate it
+                // Convert distance to similarity (1 / (1 + distance))
+                float vector_similarity = 1.0f / (1.0f + kv_i->vector_distance);
+                // Combine with text score if both are available
+                if (kv_i->text_match_score > 0) {
+                    // Hybrid search: combine both scores
+                    relevance_score = 0.5f * relevance_score + 0.5f * vector_similarity;
+                } else {
+                    // Pure vector search
+                    relevance_score = vector_similarity;
+                }
+            }
+
+            // Calculate maximum similarity to ALL previously selected documents
+            auto& max_similarity = max_similarities[i];
+            for (const auto& kv_j: result_kvs) {
+                const auto& seq_id_j = (uint32_t) kv_j[0]->key;
+
+                // Check cache first to avoid redundant calculations
+                auto cache_key = seq_id_i < seq_id_j ?
+                    std::make_pair(seq_id_i, seq_id_j) :
+                    std::make_pair(seq_id_j, seq_id_i);
+
+                double similarity;
+                auto cache_it = similarity_cache.find(cache_key);
+                if (cache_it != similarity_cache.end()) {
+                    similarity = cache_it->second;
+                } else {
+                    auto sim_op = similarity_t::calculate(seq_id_i, seq_id_j, diversity, sort_index, facet_index_v4);
+                    if (!sim_op.ok()) {
+                        return Option<bool>(sim_op.code(), sim_op.error());
+                    }
+                    similarity = sim_op.get();
+                    similarity_cache[cache_key] = similarity;
+                }
+
+                max_similarity = std::max(max_similarity, similarity);
+            }
+
+            // MMR formula: lambda * relevance - (1 - lambda) * max_similarity
+            auto left = diversity.lambda * relevance_score;
             auto right = (1 - diversity.lambda) * max_similarity;
             auto mr = left - right;
+
             if (mr > mmr) {
                 max_kv = kv_i;
                 mmr = mr;
             }
+        }
+
+        // Check if we found a valid candidate
+        if (max_kv == nullptr) {
+            // This shouldn't happen unless there's an issue with the data
+            break;
         }
 
         processed_seq_ids.insert((uint32_t) max_kv->key);

@@ -5778,3 +5778,268 @@ TEST_F(CollectionCurationTest, DiversityOverride) {
     ASSERT_EQ("1", res_obj["hits"][4]["document"]["id"]);
     ASSERT_EQ("0", res_obj["hits"][5]["document"]["id"]);
 }
+
+TEST_F(CollectionCurationTest, MMRDiversityCorrectness) {
+    // Test to ensure MMR algorithm correctly compares against ALL selected documents
+    // and uses proper relevance scores
+
+    Collection* coll = nullptr;
+    auto schema_json =
+            R"({
+                "name": "products",
+                "fields": [
+                    {"name": "title", "type": "string"},
+                    {"name": "category", "type": "string", "facet": true},
+                    {"name": "brand", "type": "string", "facet": true},
+                    {"name": "points", "type": "int32"}
+                ]
+            })"_json;
+
+    std::vector<nlohmann::json> documents = {
+            R"({"title": "iPhone 14", "category": "electronics", "brand": "apple", "points": 100})"_json,      // 0
+            R"({"title": "iPad Pro", "category": "electronics", "brand": "apple", "points": 95})"_json,        // 1
+            R"({"title": "MacBook Pro", "category": "electronics", "brand": "apple", "points": 90})"_json,     // 2
+            R"({"title": "Samsung TV", "category": "electronics", "brand": "samsung", "points": 85})"_json,    // 3
+            R"({"title": "Nike Shoes", "category": "clothing", "brand": "nike", "points": 80})"_json,          // 4
+            R"({"title": "Adidas Shoes", "category": "clothing", "brand": "adidas", "points": 75})"_json,      // 5
+            R"({"title": "Sony Camera", "category": "electronics", "brand": "sony", "points": 70})"_json,      // 6
+            R"({"title": "Dell Laptop", "category": "electronics", "brand": "dell", "points": 65})"_json       // 7
+    };
+
+    auto collection_create_op = collectionManager.create_collection(schema_json);
+    ASSERT_TRUE(collection_create_op.ok());
+    coll = collection_create_op.get();
+
+    for (auto const &json: documents) {
+        auto add_op = coll->add(json.dump());
+        ASSERT_TRUE(add_op.ok());
+    }
+
+    // Test 1: Lambda = 1.0 should preserve original ranking (no diversity)
+    std::map<std::string, std::string> req_params = {
+            {"collection", "products"},
+            {"q", "*"},
+            {"sort_by", "points:desc"}
+    };
+
+    nlohmann::json embedded_params;
+    std::string json_res;
+    long now_ts = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // First, get the original ranking without MMR
+    auto search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+
+    nlohmann::json res_obj = nlohmann::json::parse(json_res);
+    std::vector<std::string> original_order;
+    for (size_t i = 0; i < res_obj["hits"].size(); i++) {
+        original_order.push_back(res_obj["hits"][i]["document"]["id"]);
+    }
+
+    // Now test with MMR and lambda = 1.0 (should match original order)
+    auto& ov_manager = CurationIndexManager::get_instance();
+    auto curation_json =
+            R"({
+                  "id": "mmr_test",
+                  "rule": {
+                    "tags": ["mmr_rule"]
+                  },
+                  "diversity": {
+                    "similarity_metric": [
+                      {
+                        "field": "category",
+                        "method": "equality"
+                      },
+                      {
+                        "field": "brand",
+                        "method": "equality",
+                        "weight": 0.5
+                      }
+                    ]
+                  }
+                })"_json;
+
+    curation_t curation;
+    auto op = curation_t::parse(curation_json, "", curation, "", {}, {});
+    ASSERT_TRUE(op.ok());
+    ov_manager.upsert_curation_item("products", curation_json);
+    coll->set_curation_sets({"products"});
+
+    req_params["curation_tags"] = "mmr_rule";
+    req_params["diversity_lambda"] = "1.0";
+
+    search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+    res_obj = nlohmann::json::parse(json_res);
+
+    // With lambda=1.0, order should be preserved (pure relevance, no diversity)
+    ASSERT_EQ(original_order.size(), res_obj["hits"].size());
+    for (size_t i = 0; i < original_order.size(); i++) {
+        ASSERT_EQ(original_order[i], res_obj["hits"][i]["document"]["id"])
+            << "At position " << i << ", lambda=1.0 should preserve original order";
+    }
+
+    // Test 2: Lambda = 0.5 should apply MMR diversification
+    req_params["diversity_lambda"] = "0.5";
+    search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+    res_obj = nlohmann::json::parse(json_res);
+
+    // First doc should still be the highest scoring one
+    ASSERT_EQ("0", res_obj["hits"][0]["document"]["id"]);
+
+    // With proper MMR, we should see diversity in categories and brands
+    // Doc 0 is Apple electronics, so next should prefer non-Apple or non-electronics
+    // The algorithm should penalize docs 1 and 2 (also Apple electronics)
+    std::set<std::string> first_three_categories;
+    std::set<std::string> first_three_brands;
+    for (int i = 0; i < 3 && i < res_obj["hits"].size(); i++) {
+        first_three_categories.insert(res_obj["hits"][i]["document"]["category"].get<std::string>());
+        first_three_brands.insert(res_obj["hits"][i]["document"]["brand"].get<std::string>());
+    }
+
+    // We should have diversity in the first 3 results
+    ASSERT_GE(first_three_brands.size(), 2) << "MMR should diversify brands";
+
+    // Test 3: Lambda = 0.0 should maximize diversity (ignore relevance)
+    req_params["diversity_lambda"] = "0.0";
+    search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+    res_obj = nlohmann::json::parse(json_res);
+
+    // With lambda=0, we should see maximum diversity
+    std::set<std::string> all_categories;
+    std::set<std::string> all_brands;
+    for (const auto& hit : res_obj["hits"]) {
+        all_categories.insert(hit["document"]["category"].get<std::string>());
+        all_brands.insert(hit["document"]["brand"].get<std::string>());
+        // Early diversity: different categories/brands should appear early
+        if (all_categories.size() == 2 && all_brands.size() >= 3) {
+            break;
+        }
+    }
+
+    ASSERT_EQ(2, all_categories.size()) << "Should eventually see both categories with lambda=0";
+
+    collectionManager.drop_collection("products");
+}
+
+TEST_F(CollectionCurationTest, MMRTextOnlySearch) {
+    // Test that MMR works correctly for text-only searches (no vector search)
+    // This tests the bug where vector_distance = -1.0 was breaking MMR
+
+    Collection* coll = nullptr;
+    auto schema_json =
+            R"({
+                "name": "articles",
+                "fields": [
+                    {"name": "title", "type": "string"},
+                    {"name": "content", "type": "string"},
+                    {"name": "category", "type": "string", "facet": true}
+                ]
+            })"_json;
+
+    std::vector<nlohmann::json> documents = {
+            R"({"title": "Python Tutorial", "content": "Learn Python programming basics", "category": "programming"})"_json,
+            R"({"title": "Python Data Science", "content": "Python for data analysis and ML", "category": "programming"})"_json,
+            R"({"title": "Java Tutorial", "content": "Learn Java programming basics", "category": "programming"})"_json,
+            R"({"title": "Cooking with Python", "content": "Best recipes from Python island", "category": "cooking"})"_json,
+            R"({"title": "JavaScript Guide", "content": "Modern JavaScript development", "category": "programming"})"_json
+    };
+
+    auto collection_create_op = collectionManager.create_collection(schema_json);
+    ASSERT_TRUE(collection_create_op.ok());
+    coll = collection_create_op.get();
+
+    for (auto const &json: documents) {
+        auto add_op = coll->add(json.dump());
+        ASSERT_TRUE(add_op.ok());
+    }
+
+    // Set up MMR curation
+    auto& ov_manager = CurationIndexManager::get_instance();
+    auto curation_json =
+            R"({
+                  "id": "text_mmr",
+                  "rule": {
+                    "tags": ["text_search_mmr"]
+                  },
+                  "diversity": {
+                    "similarity_metric": [
+                      {
+                        "field": "category",
+                        "method": "equality"
+                      }
+                    ]
+                  }
+                })"_json;
+
+    curation_t curation;
+    auto op = curation_t::parse(curation_json, "", curation, "", {}, {});
+    ASSERT_TRUE(op.ok());
+    ov_manager.upsert_curation_item("articles", curation_json);
+    coll->set_curation_sets({"articles"});
+
+    // Search for "python" - should match docs 0, 1, and 3
+    std::map<std::string, std::string> req_params = {
+            {"collection", "articles"},
+            {"q", "python"},
+            {"curation_tags", "text_search_mmr"},
+            {"diversity_lambda", "0.7"}  // Favor relevance but include some diversity
+    };
+
+    nlohmann::json embedded_params;
+    std::string json_res;
+    long now_ts = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    auto search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+
+    nlohmann::json res_obj = nlohmann::json::parse(json_res);
+    ASSERT_GE(res_obj["hits"].size(), 2);
+
+    // First hit should be one of the Python programming docs (0 or 1)
+    std::string first_id = res_obj["hits"][0]["document"]["id"];
+    ASSERT_TRUE(first_id == "0" || first_id == "1") << "First hit should be a Python programming article";
+
+    // Check that diversity is working - if we have the cooking article in results,
+    // it should appear relatively early due to category diversity
+    bool found_cooking = false;
+    int cooking_position = -1;
+    for (size_t i = 0; i < res_obj["hits"].size(); i++) {
+        if (res_obj["hits"][i]["document"]["category"] == "cooking") {
+            found_cooking = true;
+            cooking_position = i;
+            break;
+        }
+    }
+
+    if (found_cooking && res_obj["hits"].size() >= 3) {
+        // With diversity, cooking article should not be last despite lower relevance
+        ASSERT_LT(cooking_position, res_obj["hits"].size() - 1)
+            << "Diversity should promote the cooking article";
+    }
+
+    // Test with lambda = 1.0 (no diversity)
+    req_params["diversity_lambda"] = "1.0";
+    search_op = collectionManager.do_search(req_params, embedded_params, json_res, now_ts);
+    ASSERT_TRUE(search_op.ok());
+
+    res_obj = nlohmann::json::parse(json_res);
+
+    // With lambda=1.0, order should be purely by relevance
+    // Both Python programming articles should come before the cooking one
+    std::vector<std::string> categories;
+    for (size_t i = 0; i < std::min(size_t(2), res_obj["hits"].size()); i++) {
+        categories.push_back(res_obj["hits"][i]["document"]["category"].get<std::string>());
+    }
+
+    if (categories.size() >= 2) {
+        ASSERT_TRUE(categories[0] == "programming" && categories[1] == "programming")
+            << "With lambda=1.0, most relevant docs should come first regardless of diversity";
+    }
+
+    collectionManager.drop_collection("articles");
+}
