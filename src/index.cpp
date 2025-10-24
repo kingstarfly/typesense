@@ -9073,23 +9073,10 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
 
             // Get the actual relevance score (higher is better)
             // Use the match score that the topster was sorted by
+            // For hybrid search, compute_aux_scores() has already computed the fusion score
+            // using Reciprocal Rank Fusion: (1/text_rank)*(1-alpha) + (1/vector_rank)*alpha
+            // This score is stored in scores[match_score_index]
             float relevance_score = int64_t_to_float(kv_i->scores[kv_i->match_score_index]);
-
-            // For hybrid search with vector distance, we can optionally use it
-            // But we need to ensure it's properly normalized and directionally correct
-            if (kv_i->vector_distance > 0) {
-                // If vector_distance is available and valid, incorporate it
-                // Convert distance to similarity (1 / (1 + distance))
-                float vector_similarity = 1.0f / (1.0f + kv_i->vector_distance);
-                // Combine with text score if both are available
-                if (kv_i->text_match_score > 0) {
-                    // Hybrid search: combine both scores
-                    relevance_score = 0.5f * relevance_score + 0.5f * vector_similarity;
-                } else {
-                    // Pure vector search
-                    relevance_score = vector_similarity;
-                }
-            }
 
             // Calculate maximum similarity to ALL previously selected documents
             auto& max_similarity = max_similarities[i];

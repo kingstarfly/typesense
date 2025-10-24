@@ -50,14 +50,17 @@ Changed to use the actual relevance score from the topster:
 
 ```cpp
 // Get the actual relevance score (higher is better)
+// Use the match score that the topster was sorted by
+// For hybrid search, compute_aux_scores() has already computed the fusion score
+// using Reciprocal Rank Fusion: (1/text_rank)*(1-alpha) + (1/vector_rank)*alpha
+// This score is stored in scores[match_score_index]
 float relevance_score = int64_t_to_float(kv_i->scores[kv_i->match_score_index]);
-
-// For hybrid search with vector distance, properly normalize it
-if (kv_i->vector_distance > 0) {
-    float vector_similarity = 1.0f / (1.0f + kv_i->vector_distance);
-    // ... combine scores appropriately ...
-}
 ```
+
+This is consistent with the existing hybrid scoring mechanism which uses Reciprocal Rank Fusion (RRF):
+- Text-only search: Uses text match score
+- Vector-only search: Uses vector similarity score (1/rank based on distance)
+- Hybrid search: Uses RRF fusion score = `(1/text_rank)*(1-alpha) + (1/vector_rank)*alpha`
 
 ## Optimization: Added Similarity Caching
 
