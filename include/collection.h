@@ -184,6 +184,7 @@ struct collection_search_args_t {
 
     static constexpr auto DIVERSITY_LAMBDA = "diversity_lambda";
     static constexpr auto DIVERSITY_LIMIT = "diversity_limit";
+    static constexpr auto DIVERSITY_WINDOW = "diversity_window";
 
     std::string raw_query;
     std::vector<std::string> search_fields;
@@ -273,6 +274,7 @@ struct collection_search_args_t {
     float diversity_lamda;
     size_t group_max_candidates;
     size_t diversity_limit;
+    size_t diversity_window;
 
     std::vector<std::vector<KV*>> result_group_kvs{};
 
@@ -308,7 +310,7 @@ struct collection_search_args_t {
                              std::string personalization_type, std::string personalization_user_field,
                              std::string personalization_item_field, std::string personalization_event_name,
                              size_t personalization_n_events, std::vector<std::string> synonym_sets,
-                             float diversity_lamda, size_t group_max_candidates, size_t diversity_limit) :
+                             float diversity_lamda, size_t group_max_candidates, size_t diversity_limit, size_t diversity_window) :
             raw_query(std::move(raw_query)), search_fields(std::move(search_fields)), filter_query(std::move(filter_query)),
             facet_fields(std::move(facet_fields)), sort_fields(std::move(sort_fields)),
             num_typos(std::move(num_typos)), per_page(per_page), page(page), token_order(token_order),
@@ -340,7 +342,7 @@ struct collection_search_args_t {
             personalization_user_id(personalization_user_id), personalization_model_id(personalization_model_id),
             personalization_type(personalization_type), personalization_user_field(personalization_user_field),
             personalization_item_field(personalization_item_field), personalization_event_name(personalization_event_name), personalization_n_events(personalization_n_events),
-            synonym_sets(synonym_sets), diversity_lamda(diversity_lamda), group_max_candidates(group_max_candidates), diversity_limit(diversity_limit) {}
+            synonym_sets(synonym_sets), diversity_lamda(diversity_lamda), group_max_candidates(group_max_candidates), diversity_limit(diversity_limit), diversity_window(diversity_window) {}
 
     collection_search_args_t() = default;
 
@@ -979,7 +981,8 @@ public:
                                   const std::vector<std::string>& search_synonym_sets = {},
                                   float diversity_lamda = diversity_t::DEFAULT_LAMDA_VALUE,
                                   size_t group_max_candidates = Index::DEFAULT_TOPSTER_SIZE,
-                                  size_t diversity_limit = Index::DEFAULT_TOPSTER_SIZE) const;
+                                  size_t diversity_limit = Index::DEFAULT_TOPSTER_SIZE,
+                                  size_t diversity_window = diversity_t::DEFAULT_DIVERSITY_WINDOW) const;
 
     Option<bool> parse_and_validate_personalization_query(const std::string& personalization_user_id,
                                                           const std::string& personalization_model_id,

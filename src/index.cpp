@@ -9053,6 +9053,13 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
     // Diversify the response.
     const auto diversity_limit = std::min<size_t>(topster->size, diversity.limit);
     auto max_similarities = std::vector<double>(diversity_limit, std::numeric_limits<double>::lowest());
+
+    // Determine diversity window size
+    size_t diversity_window = diversity.window > 0 ? diversity.window : diversity_t::DEFAULT_DIVERSITY_WINDOW;
+
+    // Add similarity cache to avoid redundant calculations
+    std::unordered_map<std::pair<uint32_t, uint32_t>, double, pair_hash> similarity_cache;
+
     result_kvs.push_back({topster->getKV(0)});
     std::set<uint32_t> processed_seq_ids{(uint32_t) topster->getKeyAt(0)};
     while (result_kvs.size() < diversity_limit) {
@@ -9066,15 +9073,44 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
                 continue;
             }
 
-            auto left = diversity.lambda * kv_i->vector_distance;
+            // Bug Fix #2: Use correct relevance score instead of vector_distance
+            float relevance_score = Index::int64_t_to_float(kv_i->scores[kv_i->match_score_index]);
+            auto left = diversity.lambda * relevance_score;
+
+            // Bug Fix #1: Compare against ALL selected documents within window
             auto& max_similarity = max_similarities[i];
-            const auto& kv_j = result_kvs.back();
-            const auto& seq_id_j = (uint32_t) kv_j[0]->key;
-            auto sim_op = similarity_t::calculate(seq_id_i, seq_id_j, diversity, sort_index, facet_index_v4);
-            if (!sim_op.ok()) {
-                return Option<bool>(sim_op.code(), sim_op.error());
+
+            // Determine window bounds for comparison
+            size_t start_idx = 0;
+            if (result_kvs.size() > diversity_window) {
+                start_idx = result_kvs.size() - diversity_window;
             }
-            max_similarity = std::max(max_similarity, sim_op.get());
+
+            // Compare against all documents within the window
+            for (size_t j = start_idx; j < result_kvs.size(); j++) {
+                const auto& kv_j = result_kvs[j];
+                const auto& seq_id_j = (uint32_t) kv_j[0]->key;
+
+                // Use cache to avoid redundant calculations
+                auto cache_key = seq_id_i < seq_id_j ?
+                    std::make_pair(seq_id_i, seq_id_j) :
+                    std::make_pair(seq_id_j, seq_id_i);
+
+                double similarity;
+                auto cache_it = similarity_cache.find(cache_key);
+                if (cache_it != similarity_cache.end()) {
+                    similarity = cache_it->second;
+                } else {
+                    auto sim_op = similarity_t::calculate(seq_id_i, seq_id_j, diversity, sort_index, facet_index_v4);
+                    if (!sim_op.ok()) {
+                        return Option<bool>(sim_op.code(), sim_op.error());
+                    }
+                    similarity = sim_op.get();
+                    similarity_cache[cache_key] = similarity;
+                }
+
+                max_similarity = std::max(max_similarity, similarity);
+            }
 
             auto right = (1 - diversity.lambda) * max_similarity;
             auto mr = left - right;
@@ -9082,6 +9118,12 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
                 max_kv = kv_i;
                 mmr = mr;
             }
+        }
+
+        // Safety check to prevent null pointer dereference
+        if (max_kv == nullptr) {
+            // This shouldn't happen unless there's an issue with the data
+            break;
         }
 
         processed_seq_ids.insert((uint32_t) max_kv->key);

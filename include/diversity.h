@@ -13,9 +13,11 @@ struct Hasher32 {
 
 struct diversity_t {
     static constexpr float DEFAULT_LAMDA_VALUE = 0.5;
+    static constexpr size_t DEFAULT_DIVERSITY_WINDOW = 30;
 
     float lambda{};
     size_t limit{};
+    size_t window{};
 
 // ": int" fixes "In template: no matching function for call to 'is_valid'" for magic_enum::enum_cast
 // https://github.com/Neargye/magic_enum/issues/204#issuecomment-1238393619

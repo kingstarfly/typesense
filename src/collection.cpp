@@ -2548,6 +2548,7 @@ Option<bool> Collection::init_index_search_args(collection_search_args_t& coll_a
     diversity.lambda = coll_args.diversity_lamda;
     // We allow only a maximum of `Index::DEFAULT_TOPSTER_SIZE` top hits for MMR diversification.
     diversity.limit = std::min<size_t>(coll_args.diversity_limit, Index::DEFAULT_TOPSTER_SIZE);
+    diversity.window = coll_args.diversity_window;
 
     bool filter_curated_hits = filter_curated_hits_option || filter_curated_hits_curations;
 
@@ -2810,7 +2811,8 @@ Option<nlohmann::json> Collection::search(std::string query, const std::vector<s
                                           const std::vector<std::string>& search_synonym_sets,
                                           float diversity_lamda,
                                           size_t group_max_candidates,
-                                          size_t diversity_limit) const {
+                                          size_t diversity_limit,
+                                          size_t diversity_window) const {
     std::shared_lock lock(mutex);
 
     auto args = collection_search_args_t(query, search_fields, filter_query,
@@ -2842,7 +2844,7 @@ Option<nlohmann::json> Collection::search(std::string query, const std::vector<s
                                          rerank_hybrid_matches, enable_analytics, validate_field_names, analytics_tags,
                                          personalization_user_id, personalization_model_id, personalization_type,
                                          personalization_user_field, personalization_item_field, personalization_event_name,
-                                         personalization_n_events, search_synonym_sets, diversity_lamda, group_max_candidates, diversity_limit);
+                                         personalization_n_events, search_synonym_sets, diversity_lamda, group_max_candidates, diversity_limit, diversity_window);
     return search(args);
 }
 
@@ -8606,6 +8608,7 @@ Option<bool> collection_search_args_t::init(std::map<std::string, std::string>& 
     size_t personalization_n_events = 0;
     float diversity_lamda = diversity_t::DEFAULT_LAMDA_VALUE;
     size_t diversity_limit = Index::DEFAULT_TOPSTER_SIZE;
+    size_t diversity_window = diversity_t::DEFAULT_DIVERSITY_WINDOW;
 
     std::unordered_map<std::string, size_t*> unsigned_int_values = {
             {MIN_LEN_1TYPO, &min_len_1typo},
@@ -8636,6 +8639,7 @@ Option<bool> collection_search_args_t::init(std::map<std::string, std::string>& 
             {MAX_FILTER_BY_CANDIDATES, &max_filter_by_candidates},
             {PERSONALIZATION_N_EVENTS, &personalization_n_events},
             {DIVERSITY_LIMIT, &diversity_limit},
+            {DIVERSITY_WINDOW, &diversity_window},
     };
 
     std::unordered_map<std::string, std::string*> str_values = {
