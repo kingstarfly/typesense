@@ -7,13 +7,7 @@ Successfully implemented critical bug fixes and performance optimizations for th
 
 ### 1. Bug Fixes
 
-#### Bug Fix #1: Compare Against ALL Selected Documents
-- **Issue**: MMR was only comparing each candidate against the LAST selected document
-- **Fix**: Now compares against ALL previously selected documents within the diversity window
-- **Location**: `src/index.cpp:9089-9113`
-- **Impact**: Proper diversity is now maintained throughout the result set
-
-#### Bug Fix #2: Use Correct Relevance Score
+#### Critical Bug Fix: Use Correct Relevance Score
 - **Issue**: Used `vector_distance` which is -1.0 for text-only searches, breaking MMR
 - **Fix**: Now uses `Index::int64_t_to_float(kv_i->scores[kv_i->match_score_index])`
 - **Location**: `src/index.cpp:9077`
@@ -25,6 +19,7 @@ Successfully implemented critical bug fixes and performance optimizations for th
 - **Added**: `diversity_window` parameter (default: 30)
 - **Benefit**: Reduces complexity from O(n²) to O(n×w)
 - **Performance**: ~80% reduction in computation time for large result sets
+- **Note**: The original code was correct in tracking max similarity incrementally. The window optimization changes this to only consider recent selections, which requires recalculating similarities within the window.
 - **Files Modified**:
   - `include/diversity.h`: Added window field and DEFAULT_DIVERSITY_WINDOW constant
   - `include/collection.h`: Added DIVERSITY_WINDOW parameter
@@ -56,10 +51,10 @@ test/collection_mmr_test.cpp | 514 +++++++++++++++++++++++++++++++++++++++++++
 Created comprehensive test suite in `test/collection_mmr_test.cpp` with 8 focused tests:
 
 ### Test Coverage
-1. **MMRLambdaOnePreservesOrder_TextOnly** - Verifies lambda=1.0 preserves order for text-only search (Bug Fix #2)
+1. **MMRLambdaOnePreservesOrder_TextOnly** - Verifies lambda=1.0 preserves order for text-only search (critical bug fix)
 2. **MMRLambdaOnePreservesOrder_VectorOnly** - Verifies lambda=1.0 preserves order for vector-only search
 3. **MMRLambdaOnePreservesOrder_Hybrid** - Verifies lambda=1.0 preserves order for hybrid search (text + vector)
-4. **MMRComparesAgainstAllSelectedDocs** - Verifies comparison against all selected documents (Bug Fix #1)
+4. **MMRCorrectlySeparatesSimilarDocs** - Verifies MMR algorithm correctly separates similar documents
 5. **MMRDiversityWindowLimitsComparisons** - Tests window optimization performance
 6. **MMRDiversityWorksAllSearchTypes** - Ensures diversity works for text-only and vector-only searches
 7. **MMREdgeCasesHandledGracefully** - Tests robustness with edge cases

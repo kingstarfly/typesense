@@ -9073,17 +9073,21 @@ Option<bool> Index::populate_result_kvs(Topster<KV>* topster, std::vector<std::v
                 continue;
             }
 
-            // Bug Fix #2: Use correct relevance score instead of vector_distance
+            // Bug Fix: Use correct relevance score instead of vector_distance
             float relevance_score = Index::int64_t_to_float(kv_i->scores[kv_i->match_score_index]);
             auto left = diversity.lambda * relevance_score;
 
-            // Bug Fix #1: Compare against ALL selected documents within window
+            // Note: Original code correctly tracked max similarity incrementally by only
+            // comparing to the last document and using max(). With diversity_window, we
+            // need to recalculate within the window since old similarities may fall outside.
             auto& max_similarity = max_similarities[i];
 
             // Determine window bounds for comparison
             size_t start_idx = 0;
             if (result_kvs.size() > diversity_window) {
                 start_idx = result_kvs.size() - diversity_window;
+                // Reset max similarity when using window since we only consider recent docs
+                max_similarity = std::numeric_limits<double>::lowest();
             }
 
             // Compare against all documents within the window

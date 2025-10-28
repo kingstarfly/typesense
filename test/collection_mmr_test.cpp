@@ -290,8 +290,8 @@ TEST_F(CollectionMMRTest, MMRLambdaOnePreservesOrder_Hybrid) {
     ASSERT_EQ(ids_no_div, ids_with_mmr) << "Hybrid: Lambda=1.0 must preserve original order";
 }
 
-// Test 2: Bug Fix #1 - Compare against ALL selected documents, not just the last
-TEST_F(CollectionMMRTest, MMRComparesAgainstAllSelectedDocs) {
+// Test 2: Verify MMR diversity algorithm correctly separates similar documents
+TEST_F(CollectionMMRTest, MMRCorrectlySeparatesSimilarDocs) {
     createTextCollection("mmr_comparison_test");
 
     // Create documents with specific similarity patterns
@@ -299,6 +299,7 @@ TEST_F(CollectionMMRTest, MMRComparesAgainstAllSelectedDocs) {
     // Doc2 is different (about "banana")
     // Doc4 is different (about "orange")
     // Doc5 is similar to Doc1/Doc3 (about "apple") but not to Doc2/Doc4
+    // Note: Original code was correct - it tracked max similarity incrementally
 
     addDocument("1", "apple fruit", "red apple fruit sweet", 100);
     addDocument("2", "banana tropical", "yellow banana tropical fruit", 95);
@@ -330,7 +331,7 @@ TEST_F(CollectionMMRTest, MMRComparesAgainstAllSelectedDocs) {
 
     auto ids = extractIds(results);
 
-    // With the bug fix, Doc5 should appear later in results because it's similar to Doc1 and Doc3
+    // Doc5 should appear later in results because it's similar to Doc1 and Doc3
     // Find positions of docs 1, 3, and 5
     auto pos1 = std::find(ids.begin(), ids.end(), "1") - ids.begin();
     auto pos3 = std::find(ids.begin(), ids.end(), "3") - ids.begin();
@@ -340,7 +341,7 @@ TEST_F(CollectionMMRTest, MMRComparesAgainstAllSelectedDocs) {
     ASSERT_LT(pos1, ids.size());
 
     // Doc5 should appear after both Doc1 and Doc3 because it's similar to both
-    // With the old bug (only comparing to last selected), this would fail
+    // The MMR algorithm correctly tracks maximum similarity to all selected docs
     ASSERT_GT(pos5, pos1) << "Doc5 should appear after Doc1 due to similarity";
     ASSERT_GT(pos5, pos3) << "Doc5 should appear after Doc3 due to similarity";
 
